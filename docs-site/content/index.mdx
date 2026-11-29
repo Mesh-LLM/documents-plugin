@@ -1,0 +1,105 @@
+---
+title: Mesh documents plugin
+description: >
+  PDF attachments in inference requests, decoded to text with Apache Tika and
+  OCR — as a Mesh plugin. Draft and experimental.
+---
+
+# Introducing the documents plugin
+
+> **This plugin is a draft and experimental.** It has been tested end to end
+> only on macOS (CI builds and smoke-tests every release archive, but OCR and
+> the live mesh tests have only been run on a Mac), it only reads PDFs sent as
+> base64, and large PDFs sent without tools are rejected outright. See
+> [Limits and Known Gaps](/limits/) before relying on it.
+
+The `documents` plugin is an external [Mesh](https://github.com/Mesh-LLM/mesh-llm)
+plugin that reads documents — PDFs today — that arrive **inside inference
+requests** and turns them into text the model can use. It uses
+[Apache Tika](https://tika.apache.org/), with OCR (Tesseract) for scanned
+pages. There is no JVM: Tika is compiled to a native library with GraalVM
+([extractous](https://github.com/yobix-ai/extractous)) and shipped in the
+plugin archive. Clients change nothing — same base URL, same API.
+
+It also exposes the same extraction as a tool, `documents.extract`, for agents
+that have a PDF on disk.
+
+## Why you would use it
+
+- **Clients change nothing.** The plugin runs as a `request_transform.v1`
+  request transform on the node the client called, before routing. Attach a
+  PDF the way your API already does (Chat Completions, OpenAI Responses, or
+  Anthropic Messages) and the model reads its text.
+- **Scanned PDFs work.** Pages without a text layer are OCR'd with Tesseract.
+- **Agents can work with big PDFs.** Instead of flooding the context, the
+  model is told where the extracted text and the original PDF live on disk, so
+  it can grep or read them with its tools.
+- **Extractions are cached.** The same PDF sent twice is extracted once —
+  results are stored on disk keyed by the PDF's SHA-256.
+
+## The shortest working example
+
+Install it and declare it:
+
+```sh
+mesh-llm plugins install Mesh-LLM/documents-plugin
+```
+
+```toml
+# ~/.mesh-llm/config.toml
+[[plugin]]
+name = "documents"
+```
+
+Then attach a PDF to a normal request and POST it to the node's usual
+`/v1/chat/completions` (or `/v1/responses`, or `/v1/messages`). The PDF part
+looks like this in Chat Completions shape:
+
+```json
+{
+  "type": "file",
+  "file": {
+    "file_data": "data:application/pdf;base64,…",
+    "filename": "a.pdf"
+  }
+}
+```
+
+The model receives the PDF's text instead of the PDF part. The other accepted
+attachment shapes are listed in [Getting Started](/getting-started/); the
+`extract` tool is shown there too.
+
+## What it does internally
+
+mesh-llm runs the plugin's request transform on the ingress node before
+routing; by then the host has already converted Responses and Messages bodies
+to the Chat shape. The plugin finds every PDF attachment (including inside
+`tool_result` content, which is how Claude Code's Read tool sends PDFs),
+decodes the base64, and extracts text with Tika running in a short-lived child
+process. The attachment part is replaced with a text part. Requests that gave
+the model `tools` get file paths plus the text (or a preview); plain requests
+get the text inline, or a clear `400` when it is too long. Full details in
+[How It Works](/architecture/).
+
+## What commonly goes wrong
+
+- **File ids are rejected.** The mesh has no files API, so `file_id` and
+  `file_url` attachments fail with `file_id_unsupported` — send base64.
+- **Large PDFs without tools are rejected** with `400`/`413`: inlining them is
+  not built yet ("RLM"). Send them from an agent (a request with `tools`) to
+  get them as files.
+- **Scanned PDFs fail if Tesseract is missing.** OCR needs the `tesseract`
+  binary on the node's PATH or in `tesseract_dir`; without it a text-less PDF
+  comes back as `422 pdf_no_text`.
+- The rest — timeouts, oversized PDFs, damaged files — is catalogued in
+  [Limits and Known Gaps](/limits/).
+
+## Exact options and defaults
+
+All operator settings, with their defaults: `inline_max_chars` = 40000,
+`ocr` = true, `ocr_language` = "eng", `tesseract_dir` = none,
+`max_pdf_mb` = 64, `timeout_secs` = 300, `tika_concurrency` = 2,
+`store_dir` = `~/.mesh-llm/documents`, `ttl_hours` = 24,
+`max_store_mb` = 2048. The full table and validation rules are in
+[Configuration](/configuration/), and the error codes in
+[How It Works](/architecture/#error-codes).

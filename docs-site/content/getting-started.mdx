@@ -1,0 +1,131 @@
+---
+title: Getting Started
+description: Install the documents plugin, attach a PDF to an inference request, and use the extract tool.
+---
+
+# Getting Started
+
+The `documents` plugin decodes PDFs attached to inference requests into text
+(using Apache Tika, with OCR for scanned pages) and exposes the same
+extraction as a tool. It is a draft: tested end to end only on macOS.
+
+## Prerequisites
+
+- **A mesh-llm with the `request_transform.v1` hook**
+  ([Mesh-LLM/mesh-llm#3012](https://github.com/Mesh-LLM/mesh-llm/pull/3012)).
+  Older hosts cannot run request transforms, so this plugin needs it.
+- **Tesseract, for OCR** (`brew install tesseract`, `apt install
+  tesseract-ocr`, or the Windows installer, which installs to its default
+  `C:\Program Files\Tesseract-OCR`). Only needed for pages without a text
+  layer; you can also turn OCR off or point at a specific install with
+  `ocr` / `ocr_language` / `tesseract_dir` — see
+  [Configuration](/configuration/).
+
+## Install
+
+Releases carry an archive per platform: Linux x86_64 and arm64 (glibc 2.35+),
+macOS arm64 and x86_64, and Windows x64 — there is no Windows on ARM build.
+Each archive holds the `documents` executable and `libtika_native` (Tika,
+about 130 MB, 50 MB compressed) next to it. No Java.
+
+```sh
+mesh-llm plugins install Mesh-LLM/documents-plugin
+```
+
+Then declare it in `~/.mesh-llm/config.toml`:
+
+```toml
+[[plugin]]
+name = "documents"
+```
+
+The archive also carries a `plugin-manifest.json`, which the host uses to
+validate `[plugin.settings]` before the plugin starts.
+
+To build the archive yourself instead (the build downloads GraalVM once and
+compiles Tika with native-image, a few minutes; Linux needs `patchelf`):
+
+```sh
+scripts/package.sh                                        # prints dist/documents-<version>-<target>.tar.gz (.zip on Windows)
+scripts/smoke.sh dist/documents-<version>-<target>.tar.gz
+mesh-llm plugins install --archive dist/documents-<version>-<target>.tar.gz --name documents
+```
+
+Details of packaging and releases are in [Releasing](/releasing/).
+
+## Attach a PDF to a request
+
+Accepted attachment forms (base64 only) — the plugin replaces each of these
+parts with its extracted text:
+
+| API | Attachment form |
+| --- | --- |
+| Chat Completions | `{"type":"file","file":{"file_data":"data:application/pdf;base64,…","filename":"a.pdf"}}` |
+| OpenAI Responses | `{"type":"input_file","filename":"a.pdf","file_data":"data:application/pdf;base64,…"}` |
+| Anthropic Messages | `{"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"…"}}` |
+
+The Anthropic `document` form also works inside `tool_result` content — this
+is how Claude Code's Read tool sends PDFs. File ids are rejected with a clear
+error, since the mesh has no files API.
+
+Example body for `/v1/chat/completions` (POST it to the node's usual base
+URL — clients change nothing):
+
+```json
+{
+  "model": "…",
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        { "type": "text", "text": "What is the code word on page 3?" },
+        {
+          "type": "file",
+          "file": {
+            "file_data": "data:application/pdf;base64,JVBERi…",
+            "filename": "a.pdf"
+          }
+        }
+      ]
+    }
+  ]
+}
+```
+
+What the model sees instead of the PDF part depends on the request:
+
+| Request | The model sees |
+| --- | --- |
+| has `tools` (an agent) | the paths of the extracted text (`text.md`, with `--- Page N ---` markers) and of the original PDF, plus the full text if it is ≤ `inline_max_chars` (40,000), otherwise a preview, so the agent can grep or read the file |
+| no `tools`, text ≤ 40,000 chars | the full text inline |
+| no `tools`, larger | `400`: too large to inline (querying large documents, "RLM", is not built yet) |
+
+## Extract a PDF on disk (the tool)
+
+Agents that already have a PDF on the machine can call the `extract` tool
+instead: MCP `documents.extract` on the console's `/mcp`, or HTTP
+`POST /api/plugins/documents/tools/extract`. Arguments:
+
+```json
+{ "path": "/absolute/path/to/report.pdf", "output": "file" }
+```
+
+- `path` (absolute, on this machine) or `data_base64` — give exactly one.
+- `filename` — name to report for `data_base64` input.
+- `output` = `auto` (default) | `text` | `file`.
+
+The result reports `filename`, `pages`, `chars` and `cached`; with
+`output: text` (or small input under `auto`) it returns the whole `text` with
+`--- Page N ---` markers; with `output: file` it returns `text_path` (read or
+grep it), `pdf_path` (a copy of the original) and a ~1,500-character
+`preview`.
+
+The plugin also exposes a `status` operation (extraction and cache counters,
+and whether OCR is on) on the same MCP/HTTP tool surfaces.
+
+## Next steps
+
+- Every setting and its default: [Configuration](/configuration/).
+- What the plugin does between your request and the model:
+  [How It Works](/architecture/).
+- What is not built yet: [Limits and Known Gaps](/limits/).
