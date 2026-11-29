@@ -1,0 +1,67 @@
+---
+title: Limits and Known Gaps
+description: What the documents plugin does not do yet, its experimental status, and troubleshooting.
+---
+
+# Limits and Known Gaps
+
+This plugin is a **draft and experimental**. The honest list of what it cannot
+do yet, straight from the repository
+[README](https://github.com/Mesh-LLM/documents-plugin/blob/main/README.md)'s
+"Gaps" section — read it before relying on the plugin.
+
+## Status of testing
+
+- **Only tested end to end on macOS.** CI builds every release archive and
+  checks that it extracts text with native Tika outside the build tree, but
+  OCR and the live mesh tests (Qwen2.5-3B-Instruct Q4_K_M, Tesseract via
+  Homebrew, plain `curl` against `/v1`) have only been run on a Mac.
+- **Native Tika is 2.9.2,** the version extractous pins. The Tika 2.x line is
+  end of life, and extractous has not had a release since December 2024.
+  Moving to Tika 3 means building our own native-image of it.
+
+## What is not built
+
+- **Large PDFs without tools are rejected.** A local RLM trial (Qwen2.5-14B on
+  mesh, Monty REPL) was unreliable on a real 47-page report and does not fit
+  this hook: it produces an answer, not a rewrite, and needs its own model
+  calls. Picking the question's most relevant pages (BM25) and inlining them
+  did better in the same trial; that is the likely next step instead.
+- **No file ids or URLs.** Only base64 PDFs are read; `file_id` attachments
+  are rejected and URLs are never fetched.
+- **Only PDFs.** No other document formats.
+- **Claude Code often sends PDFs as page images.** When its Read tool is given
+  `pages` (at most 20 per call), Claude Code sends JPEG page images instead of
+  a document — models ask for `pages` unprompted, even on 300-page PDFs. This
+  plugin does not touch those images; OCR'ing them with Tika would be the
+  next step.
+- **The mesh console does not send raw PDFs.** It already extracts text in the
+  browser with pdf.js, so attachments it sends do not exercise this plugin.
+- **`file` paths only help agents on the same machine** as the ingress node.
+- **OCR quality is Tesseract's,** and layout and tables are flattened to text.
+
+## Security note
+
+The `extract` tool's `path` argument reads any PDF the mesh-llm user can
+read, for anyone who can reach the console API. Don't expose that API.
+
+## Troubleshooting
+
+See the [error code table](/architecture/#error-codes) in How It Works for
+every status and code. The common ones:
+
+- `400 file_id_unsupported` — send the PDF inline as base64 instead of a file
+  id.
+- `413 document_too_large` on a request without tools — send it from an agent
+  (a request with `tools`) to get the text as a file, or raise
+  `inline_max_chars`.
+- `422 pdf_no_text` on a scanned PDF — make sure `tesseract` is on PATH or in
+  `tesseract_dir`; the error message says when OCR is off.
+- `422 invalid_pdf` — the PDF is damaged, encrypted or unsupported.
+- `504 document_timeout` — extraction (often OCR of a long scan) passed
+  `timeout_secs`; raise it.
+- `503 document_extractor_unavailable` — the Tika worker failed to start or
+  crashed; the message carries the worker's stderr tail.
+- Startup rejection — settings are validated strictly: unknown keys,
+  `ocr_language` not shaped like `eng` or `eng+deu`, or a relative
+  `store_dir` all fail. See [Configuration](/configuration/).

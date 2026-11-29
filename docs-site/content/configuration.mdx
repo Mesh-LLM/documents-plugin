@@ -1,0 +1,63 @@
+---
+title: Configuration
+description: Every documents-plugin setting, its default, and the validation rules the plugin applies.
+---
+
+# Configuration
+
+The plugin is configured through its settings in your mesh-llm configuration
+(the `[[plugin]]` entry named `documents`). The host hands the settings to the
+plugin as JSON when it initializes the plugin, and the packaged archive
+carries a schema (`plugin-manifest.json`) so the host can validate
+`[plugin.settings]` before the plugin starts. The settings parser lives in
+[`src/settings.rs`](https://github.com/Mesh-LLM/documents-plugin/blob/main/src/settings.rs);
+the declared schema is in
+[`src/lib.rs`](https://github.com/Mesh-LLM/documents-plugin/blob/main/src/lib.rs).
+
+Empty settings mean "use the defaults" — installing and declaring the plugin
+is enough to start.
+
+## Settings and defaults
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `inline_max_chars` | `40000` | Return text directly up to this many characters; larger documents come back as a file path (agents) or a rejection (no tools). |
+| `store_dir` | none | Where extracted documents are kept. Default: `~/.mesh-llm/documents` (on Windows, under `USERPROFILE` when `HOME` is unset). Must be an absolute path when set. |
+| `ttl_hours` | `24` | Remove extractions unused for this long. |
+| `max_store_mb` | `2048` | Size cap for stored extractions. |
+| `max_pdf_mb` | `64` | Largest PDF accepted. |
+| `timeout_secs` | `300` | Per-extraction limit; OCR of a long scan is slow. |
+| `tika_concurrency` | `2` | Concurrent extractions. |
+| `ocr` | `true` | OCR pages without a text layer (needs Tesseract). |
+| `ocr_language` | `"eng"` | Tesseract language(s), e.g. `eng` or `eng+deu`. |
+| `tesseract_dir` | none | Directory containing the `tesseract` binary, if it is not on PATH. Put first on the worker's PATH. |
+
+## Validation rules
+
+The plugin rejects its own startup (or request) if settings are invalid:
+
+- Unknown keys are rejected — there is no silent ignoring of typos such as
+  `ocrr`.
+- `tika_concurrency`, `ttl_hours` and `timeout_secs` must each be at least 1.
+- `ocr_language` must look like `eng` or `eng+deu`: only ASCII letters,
+  digits and underscores, joined with `+`.
+- `store_dir`, when set, must be an absolute path; if unset, `HOME` (or
+  `USERPROFILE` on Windows) must be present — otherwise the plugin fails with
+  "no home directory … configure store_dir".
+
+## Where extracted documents live
+
+Each extracted PDF is stored under the store root as
+`<root>/<id>/` containing `original.pdf`, `text.md` (the text with
+`--- Page N ---` markers), `pages.json` and `meta.json`. The `id` is the first
+24 hex characters of the PDF's SHA-256. Directories are `0700` and files
+`0600` (owner-only); on Windows the default ACL under the user's profile
+already limits access to that user.
+
+A housekeeping sweep runs about once a minute: entries unused for `ttl_hours`
+are removed, then the least recently used ones while the store is over
+`max_store_mb`, plus temp directories left by crashes more than an hour ago.
+The authoritative list of settings is the
+[manifest in `src/lib.rs`](https://github.com/Mesh-LLM/documents-plugin/blob/main/src/lib.rs)
+and
+[`src/settings.rs`](https://github.com/Mesh-LLM/documents-plugin/blob/main/src/settings.rs).
