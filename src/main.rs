@@ -10,9 +10,12 @@ fn main() -> anyhow::Result<std::process::ExitCode> {
 }
 
 async fn serve(args: &[String]) -> anyhow::Result<()> {
-    if args.iter().any(|arg| arg == "--packaged-manifest") {
-        // Written into the release archive as plugin-manifest.json, so the host
-        // can validate `[plugin.settings]` before the plugin starts.
+    if args
+        .iter()
+        .any(|arg| arg == "--print-package-manifest" || arg == "--packaged-manifest")
+    {
+        // Written into the release archive as plugin-manifest.json and queried by
+        // `mesh-llm` for `command` plugins so the host can validate `[plugin.settings]`.
         let manifest = mesh_documents_plugin::plugin()
             .manifest()
             .ok_or_else(|| anyhow::anyhow!("plugin has no manifest"))?;
