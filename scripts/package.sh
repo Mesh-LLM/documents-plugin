@@ -40,7 +40,23 @@ if [[ $target == aarch64-pc-windows-msvc ]]; then
 else
   # Tika, compiled to a native library (no JVM), ships next to the executable,
   # with the JDK libraries it loads at run time from its own folder (libawt on Linux).
-  lib=$(ls -t "$target_dir"/release/build/extractous-*/out/libs/libtika_native.$lib_ext | head -1)
+  # Cargo 1.100 groups build output by crate name; older Cargo uses crate-hash.
+  shopt -s nullglob
+  libraries=(
+    "$target_dir"/release/build/extractous/*/out/libs/libtika_native."$lib_ext"
+    "$target_dir"/release/build/extractous-*/out/libs/libtika_native."$lib_ext"
+  )
+  if (( ${#libraries[@]} == 0 )); then
+    echo "Could not find the Tika library in $target_dir/release/build" >&2
+    exit 1
+  fi
+  lib=${libraries[0]}
+  for candidate in "${libraries[@]}"; do
+    if [[ $candidate -nt $lib ]]; then
+      lib=$candidate
+    fi
+  done
+  shopt -u nullglob
   cp "$(dirname "$lib")"/*.$lib_ext "$pkg/"
   case "$target" in
     *-apple-darwin)
@@ -52,6 +68,8 @@ else
       ;;
     *-linux-*)
       # Find the library beside the executable, not in the build tree.
+      # The ELF loader expands $ORIGIN.
+      # shellcheck disable=SC2016
       patchelf --set-rpath '$ORIGIN' "$pkg/documents"
       ;;
     # Windows loads DLLs from the executable's directory first.

@@ -63,7 +63,10 @@ jobs:
         run: cargo test --release --locked
 
       - name: Package
-        run: echo "archive=$(DOCUMENTS_SKIP_BUILD=1 scripts/package.sh | tail -1)" >> "$GITHUB_ENV"
+        run: |
+          archive=$(DOCUMENTS_SKIP_BUILD=1 scripts/package.sh | tail -1)
+          test -f "$archive"
+          echo "archive=$archive" >> "$GITHUB_ENV"
 
       - name: Smoke-test the archive
         run: scripts/smoke.sh "$archive"
