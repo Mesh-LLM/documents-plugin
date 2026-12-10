@@ -71,7 +71,23 @@ jobs:
           if ($install.ExitCode -ne 0) {
             throw "Tesseract installer exited with $($install.ExitCode)."
           }
-          $destination >> $env:GITHUB_PATH
+          $locations = @(
+            $destination
+            (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Tesseract-OCR' -ErrorAction SilentlyContinue).InstallDir
+            (Get-ItemProperty -LiteralPath 'HKCU:\SOFTWARE\Tesseract-OCR' -ErrorAction SilentlyContinue).InstallDir
+            (Join-Path $env:ProgramFiles 'Tesseract-OCR')
+          )
+          $tesseractDir = $locations | Where-Object {
+            $_ -and (Test-Path -LiteralPath (Join-Path $_ 'tesseract.exe') -PathType Leaf)
+          } | Select-Object -First 1
+          if (-not $tesseractDir) {
+            throw "Tesseract executable was not installed in any of: $($locations -join ', ')"
+          }
+          & (Join-Path $tesseractDir 'tesseract.exe') --version
+          if ($LASTEXITCODE -ne 0) {
+            throw "Tesseract exited with $LASTEXITCODE."
+          }
+          $tesseractDir >> $env:GITHUB_PATH
 
       - name: Smoke-test the ARM64 archive including OCR
         run: scripts/smoke.sh "$archive" --ocr
