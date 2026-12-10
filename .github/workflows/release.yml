@@ -83,9 +83,15 @@ jobs:
           path: dist/documents-*
           if-no-files-found: error
 
+  windows-arm64:
+    needs: build
+    uses: ./.github/workflows/windows-arm64.yml
+    with:
+      version: ${{ github.event.inputs.version || github.ref_name }}
+
   publish:
     name: Publish GitHub release
-    needs: build
+    needs: [build, windows-arm64]
     runs-on: ubuntu-latest
     steps:
       - name: Download artifacts

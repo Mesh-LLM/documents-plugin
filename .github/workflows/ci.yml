@@ -17,7 +17,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # No Windows on ARM: GraalVM has no native-image for it.
         os:
           - ubuntu-22.04
           - ubuntu-22.04-arm
@@ -64,7 +63,22 @@ jobs:
         run: cargo test --release --locked
 
       - name: Package
-        run: echo "archive=$(DOCUMENTS_SKIP_BUILD=1 scripts/package.sh | tail -1)" >> "$GITHUB_ENV"
+        run: |
+          archive=$(DOCUMENTS_SKIP_BUILD=1 scripts/package.sh | tail -1)
+          test -f "$archive"
+          echo "archive=$archive" >> "$GITHUB_ENV"
 
       - name: Smoke-test the archive
         run: scripts/smoke.sh "$archive"
+
+      - name: Upload the x64 Tika worker package
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: documents-x86_64-pc-windows-msvc
+          path: dist/documents-x86_64-pc-windows-msvc.zip
+          if-no-files-found: error
+
+  windows-arm64:
+    needs: rust
+    uses: ./.github/workflows/windows-arm64.yml
