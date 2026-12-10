@@ -2,18 +2,21 @@
 //! GraalVM native-image ([extractous](https://github.com/yobix-ai/extractous),
 //! `libtika_native`).
 //!
-//! Each extraction runs in a child process (this same binary with
-//! [`WORKER_FLAG`]): the PDF goes in on stdin, Tika's XHTML comes back on
-//! stdout. So a deadline can kill it, a crash or leak inside Tika can't take
-//! the plugin down, and the child finds `tesseract` through its own PATH.
+//! Each extraction runs in a child process with [`WORKER_FLAG`]: this binary
+//! on most targets, or the bundled x64 worker on Windows ARM64. The PDF goes
+//! in on stdin and Tika's XHTML comes back on stdout. A deadline can kill
+//! the worker, a crash or leak inside Tika stays isolated, and the worker
+//! finds `tesseract` through its own PATH.
 //! With `ocr` on, Tika OCRs pages that have no text layer with Tesseract.
 
 use crate::error::DocError;
 use crate::settings::Settings;
 use std::ffi::OsString;
+#[cfg(not(all(target_os = "windows", target_arch = "aarch64")))]
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{ExitCode, Stdio};
+#[cfg(any(test, not(all(target_os = "windows", target_arch = "aarch64"))))]
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
@@ -27,6 +30,7 @@ const EXIT_INVALID_PDF: u8 = 3;
 /// Worker exit code when its own deadline passed.
 const EXIT_TIMEOUT: u8 = 124;
 /// Tika's output cap, in characters (its default is 100k).
+#[cfg(not(all(target_os = "windows", target_arch = "aarch64")))]
 const MAX_OUTPUT_CHARS: i32 = 256 * 1024 * 1024;
 
 pub struct Tika {
@@ -43,7 +47,7 @@ impl Tika {
             args.push("--ocr".into());
             args.push(settings.ocr_language.clone().into());
         }
-        let program = std::env::current_exe()?;
+        let program = worker_program()?;
         #[cfg(windows)]
         warm_font_cache(program.clone());
         Ok(Self {
@@ -145,6 +149,13 @@ impl Tika {
     }
 }
 
+fn worker_program() -> std::io::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+    let exe = exe.with_file_name("tika-worker").join("documents.exe");
+    Ok(exe)
+}
+
 /// On Windows, PDFBox's first text extraction scans every system font (about
 /// 70 s on a GitHub runner) and caches the result in `~/.pdfbox.cache`; later
 /// ones take a second. Pay that once at startup, in the background, rather
@@ -188,8 +199,30 @@ fn worker_path(tesseract_dir: Option<&std::path::Path>) -> Option<OsString> {
     std::env::join_paths(dirs).ok()
 }
 
+/// Forward the internal worker CLI to the bundled x64 worker on Windows ARM64.
+#[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+pub fn run_worker(args: &[String]) -> ExitCode {
+    let status = worker_program().and_then(|program| {
+        std::process::Command::new(program)
+            .arg(WORKER_FLAG)
+            .args(args)
+            .status()
+    });
+    match status {
+        Ok(status) => status
+            .code()
+            .and_then(|code| u8::try_from(code).ok())
+            .map_or(ExitCode::FAILURE, ExitCode::from),
+        Err(error) => {
+            eprintln!("could not start the bundled x64 Tika worker: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 /// The worker process: `--extract-worker [--ocr <lang>] [--deadline-secs <n>]`,
 /// PDF on stdin, XHTML on stdout.
+#[cfg(not(all(target_os = "windows", target_arch = "aarch64")))]
 pub fn run_worker(args: &[String]) -> ExitCode {
     use extractous::{Extractor, PdfOcrStrategy, PdfParserConfig, TesseractOcrConfig};
 

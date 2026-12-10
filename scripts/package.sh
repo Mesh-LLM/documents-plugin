@@ -29,24 +29,34 @@ mkdir -p "$pkg" dist
 cp README.md "$pkg/"
 # The host expects the executable to carry the plugin name.
 cp "$target_dir/release/mesh-documents-plugin$exe" "$pkg/documents$exe"
-# Tika, compiled to a native library (no JVM), ships next to the executable,
-# with the JDK libraries it loads at run time from its own folder (libawt on Linux).
-lib=$(ls -t "$target_dir"/release/build/extractous-*/out/libs/libtika_native.$lib_ext | head -1)
-cp "$(dirname "$lib")"/*.$lib_ext "$pkg/"
-case "$target" in
-  *-apple-darwin)
-    # The build links the library by its absolute build path: load it from beside the executable.
-    old=$(otool -D "$lib" | tail -1)
-    install_name_tool -id @rpath/libtika_native.dylib "$pkg/libtika_native.dylib"
-    install_name_tool -change "$old" @rpath/libtika_native.dylib -add_rpath @loader_path "$pkg/documents"
-    codesign -f -s - "$pkg/libtika_native.dylib" "$pkg/documents"
-    ;;
-  *-linux-*)
-    # Find the library beside the executable, not in the build tree.
-    patchelf --set-rpath '$ORIGIN' "$pkg/documents"
-    ;;
-  # Windows loads DLLs from the executable's directory first.
-esac
+if [[ $target == aarch64-pc-windows-msvc ]]; then
+  # Reuse the same revision's tested x64 package for the isolated Tika worker.
+  archive=${DOCUMENTS_WINDOWS_X64_ARCHIVE:?point to the x64 Windows archive from this revision}
+  archive=$(cd "$(dirname "$archive")" && pwd)/$(basename "$archive")
+  unpacked="$stage/x64"
+  mkdir -p "$unpacked" "$pkg/tika-worker"
+  (cd "$unpacked" && 7z x -bso0 "$archive")
+  cp "$unpacked/documents/documents.exe" "$unpacked/documents/"*.dll "$pkg/tika-worker/"
+else
+  # Tika, compiled to a native library (no JVM), ships next to the executable,
+  # with the JDK libraries it loads at run time from its own folder (libawt on Linux).
+  lib=$(ls -t "$target_dir"/release/build/extractous-*/out/libs/libtika_native.$lib_ext | head -1)
+  cp "$(dirname "$lib")"/*.$lib_ext "$pkg/"
+  case "$target" in
+    *-apple-darwin)
+      # The build links the library by its absolute build path: load it from beside the executable.
+      old=$(otool -D "$lib" | tail -1)
+      install_name_tool -id @rpath/libtika_native.dylib "$pkg/libtika_native.dylib"
+      install_name_tool -change "$old" @rpath/libtika_native.dylib -add_rpath @loader_path "$pkg/documents"
+      codesign -f -s - "$pkg/libtika_native.dylib" "$pkg/documents"
+      ;;
+    *-linux-*)
+      # Find the library beside the executable, not in the build tree.
+      patchelf --set-rpath '$ORIGIN' "$pkg/documents"
+      ;;
+    # Windows loads DLLs from the executable's directory first.
+  esac
+fi
 sed "s/^version = .*/version = \"$version\"/" plugin.toml > "$pkg/plugin.toml"
 "$pkg/documents$exe" --packaged-manifest > "$pkg/plugin-manifest.json"
 

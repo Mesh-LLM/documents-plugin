@@ -37,10 +37,12 @@ disk: arguments `path` or `data_base64`, and `output` = `auto` | `text` | `file`
 ## Install
 
 Releases carry an archive per platform: Linux x86_64 and arm64 (glibc 2.35+,
-built on Ubuntu 22.04), macOS arm64 and x86_64, and Windows x64. There is no
-Windows on ARM build, because GraalVM has no native-image for it. Each archive
-holds the `documents` executable and `libtika_native` (Tika, about 130 MB, 50 MB
-compressed) next to it. No Java. You need a mesh-llm with the
+built on Ubuntu 22.04), macOS arm64 and x86_64, and Windows x64 and ARM64.
+Each archive includes the `documents` executable and a self-contained Tika
+worker (about 130 MB, 50 MB compressed). On Windows ARM64, the plugin runs
+natively and starts the bundled x64 worker using Windows 11's built-in x64
+emulation. Windows ARM64 GraalVM Native Image support is tracked
+[upstream](https://github.com/oracle/graal/issues/9215). No Java. You need a mesh-llm with the
 [`request_transform.v1` hook (#3012)](https://github.com/Mesh-LLM/mesh-llm/pull/3012), and
 Tesseract for OCR (`brew install tesseract`, `apt install tesseract-ocr`, or
 the Windows installer at its default `C:\Program Files\Tesseract-OCR`).
@@ -50,7 +52,9 @@ mesh-llm plugins install Mesh-LLM/documents-plugin
 ```
 
 To build an archive yourself (the build downloads GraalVM once and compiles
-Tika with native-image, a few minutes; Linux needs `patchelf`):
+Tika with native-image, a few minutes; Linux needs `patchelf`). On
+Windows ARM64, set `DOCUMENTS_WINDOWS_X64_ARCHIVE` to the Windows x64 archive
+built from the same revision before running the packaging script.
 
 ```sh
 scripts/package.sh     # prints dist/documents-0.1.0-<target>.tar.gz (.zip on Windows)

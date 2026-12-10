@@ -8,8 +8,6 @@ description = "Document (PDF) text extraction for Mesh LLM with Apache Tika (and
 [dependencies]
 anyhow = "1"
 base64 = "0.22"
-# Tika compiled to a native library with GraalVM (no JVM); its build downloads GraalVM.
-extractous = "0.3.0"
 hex = "0.4"
 # Needs request_transform.v1, merged in https://github.com/Mesh-LLM/mesh-llm/pull/3012
 mesh-llm-plugin = { git = "https://github.com/Mesh-LLM/mesh-llm.git", rev = "d6660fa36a2d02d85b6843ac3a16d2bb359c5355" }
@@ -20,6 +18,11 @@ serde_json = "1"
 sha2 = "0.11"
 tokio = { version = "1", features = ["full"] }
 url = "2"
+
+# Windows ARM64 launches a bundled x64 worker because GraalVM cannot build a
+# native Windows ARM64 Tika library. All other targets build Tika locally.
+[target.'cfg(not(all(target_os = "windows", target_arch = "aarch64")))'.dependencies]
+extractous = "0.3.0"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full", "test-util"] }

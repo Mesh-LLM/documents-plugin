@@ -1,0 +1,84 @@
+name: Windows ARM64 package
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Tag to package for a release
+        type: string
+        default: ''
+
+jobs:
+  package:
+    runs-on: windows-11-arm
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.version != '' && format('refs/tags/{0}', inputs.version) || github.ref }}
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Confirm the native Rust toolchain
+        run: |
+          rustc -vV | grep -Fx 'host: aarch64-pc-windows-msvc'
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check, test and build the ARM64 plugin
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --release --all-targets --locked -- -D warnings
+          cargo test --release --locked --lib --bins
+
+      - name: Download the tested x64 worker package
+        uses: actions/download-artifact@v4
+        with:
+          name: documents-x86_64-pc-windows-msvc
+          path: worker-archives
+
+      - name: Package
+        env:
+          DOCUMENTS_WINDOWS_X64_ARCHIVE: worker-archives/documents-x86_64-pc-windows-msvc.zip
+          VERSION: ${{ inputs.version }}
+        run: |
+          archive=$(scripts/package.sh "$VERSION" | tail -1)
+          [[ "$archive" == *-aarch64-pc-windows-msvc.zip ]]
+          echo "archive=$archive" >> "$GITHUB_ENV"
+
+      - name: Install Tesseract for OCR smoke test
+        shell: pwsh
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP 'tesseract.exe'
+          $url = 'https://github.com/UB-Mannheim/tesseract/releases/download/v5.4.0.20240606/tesseract-ocr-w64-setup-5.4.0.20240606.exe'
+          Invoke-WebRequest $url -OutFile $installer
+          $checksum = 'C885FFF6998E0608BA4BB8AB51436E1C6775C2BAFC2559A19B423E18678B60C9'
+          if ((Get-FileHash -Path $installer -Algorithm SHA256).Hash -ne $checksum) {
+            throw 'Tesseract installer checksum did not match.'
+          }
+          $destination = Join-Path $env:RUNNER_TEMP 'tesseract'
+          $install = Start-Process -FilePath $installer -ArgumentList "/S /D=$destination" -Wait -PassThru
+          if ($install.ExitCode -ne 0) {
+            throw "Tesseract installer exited with $($install.ExitCode)."
+          }
+          $destination >> $env:GITHUB_PATH
+
+      - name: Smoke-test the ARM64 archive including OCR
+        run: scripts/smoke.sh "$archive" --ocr
+
+      - name: Upload the ARM64 package
+        uses: actions/upload-artifact@v4
+        with:
+          name: documents-aarch64-pc-windows-msvc
+          path: dist/documents-*
+          if-no-files-found: error
