@@ -13,7 +13,8 @@ use crate::error::DocError;
 use crate::settings::Settings;
 use std::ffi::OsString;
 #[cfg(not(all(target_os = "windows", target_arch = "aarch64")))]
-use std::io::{Read, Write};
+use std::io::Read;
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::{ExitCode, Stdio};
 #[cfg(any(test, not(all(target_os = "windows", target_arch = "aarch64"))))]
