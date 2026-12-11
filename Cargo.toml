@@ -10,7 +10,7 @@ anyhow = "1"
 base64 = "0.22"
 hex = "0.4"
 # Needs request_transform.v1, merged in https://github.com/Mesh-LLM/mesh-llm/pull/3012
-mesh-llm-plugin = { git = "https://github.com/Mesh-LLM/mesh-llm.git", rev = "d6660fa36a2d02d85b6843ac3a16d2bb359c5355" }
+mesh-llm-plugin = { git = "https://github.com/Mesh-LLM/mesh-llm.git", rev = "4ab76193fdb2a421489a87ea403a22a6a14bc0ae" }
 rand = "0.10"
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
