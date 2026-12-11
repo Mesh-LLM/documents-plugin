@@ -1,0 +1,77 @@
+---
+title: Releasing
+description: How the documents plugin is built, packaged, smoke-tested, and released.
+---
+
+# Releasing
+
+The plugin ships as per-platform archives holding the `documents` executable
+and `libtika_native` (Tika compiled to a native library with GraalVM — no
+JVM) side by side, plus `plugin.toml`, the host-validated
+`plugin-manifest.json`, and the README.
+
+## Cut a release
+
+Push a `v*` tag:
+
+```sh
+git tag v0.1.1 && git push origin v0.1.1
+```
+
+The [release workflow](https://github.com/Mesh-LLM/documents-plugin/blob/main/.github/workflows/release.yml)
+builds, tests and smoke-tests each platform's archive and publishes them to
+the GitHub release, named `documents-<version>-<target>` plus the stable alias
+`documents-<target>` that `mesh-llm plugins install` also accepts. It can also
+be run manually (`workflow_dispatch`) for an existing tag, for example
+`v0.1.0`.
+
+The version lives in [`plugin.toml`](https://github.com/Mesh-LLM/documents-plugin/blob/main/plugin.toml)
+(currently 0.1.1) and `Cargo.toml`; `scripts/package.sh` stamps the archive
+name from `plugin.toml` (or its first argument, which is what CI passes).
+
+## Platforms
+
+| Target | Runner | Notes |
+| --- | --- | --- |
+| `x86_64-unknown-linux-gnu` | ubuntu-22.04 | keeps the glibc requirement at 2.35 |
+| `aarch64-unknown-linux-gnu` | ubuntu-22.04-arm | |
+| `aarch64-apple-darwin` | macos-15 | |
+| `x86_64-apple-darwin` | macos-15-intel | |
+| `x86_64-pc-windows-msvc` | windows-latest | there is no Windows on ARM build, because GraalVM has no native-image for it |
+
+Linux builds need `patchelf` (and `zlib1g-dev`); Windows builds need the MSVC
+environment for native-image, and CI removes Git Bash's `link` utility, which
+would shadow MSVC's `link.exe`.
+
+## Build and check locally
+
+The build downloads GraalVM once and compiles Tika with native-image — a few
+minutes:
+
+```sh
+cargo test --release && cargo clippy --release --all-targets -- -D warnings
+```
+
+```sh
+scripts/package.sh                                        # prints dist/documents-<version>-<target>.tar.gz (.zip on Windows)
+scripts/smoke.sh dist/documents-<version>-<target>.tar.gz
+mesh-llm plugins install --archive dist/documents-<version>-<target>.tar.gz --name documents
+```
+
+`scripts/package.sh` stages the executable named `documents` (the host expects
+the executable to carry the plugin name), copies `libtika_native` and its JDK
+runtime libraries beside it, and fixes up loading: on macOS it rewrites the
+library's install name to `@rpath/libtika_native.dylib`, points the executable
+at `@loader_path`, and ad-hoc codesigns both; on Linux it sets the rpath to
+`$ORIGIN`; on Windows, DLLs are loaded from the executable's directory first.
+It then runs the binary with `--packaged-manifest` to write
+`plugin-manifest.json` into the archive. Set `DOCUMENTS_SKIP_BUILD=1` to
+package an existing release build without recompiling.
+
+`scripts/smoke.sh` unpacks the archive outside the build tree, clears the
+cargo-provided library paths, and checks the packaged executable can emit its
+manifest and run a native Tika extraction on its own.
+
+CI (per pull request and push to `main`) runs formatting, clippy with
+`-D warnings`, tests, packaging and the smoke test on all five platforms —
+see [`.github/workflows/ci.yml`](https://github.com/Mesh-LLM/documents-plugin/blob/main/.github/workflows/ci.yml).

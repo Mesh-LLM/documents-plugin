@@ -1,0 +1,135 @@
+---
+title: How It Works
+description: >
+  The request transform pipeline, the Tika worker process, the document store,
+  the extract tool, and every error code the plugin can return.
+---
+
+# How It Works
+
+The plugin is a single Rust binary that serves two surfaces at once:
+
+- **`transform`** — a `request_transform.v1` request transform. mesh-llm runs
+  it on the node the client sent the request to, before routing. Clients keep
+  their usual base URL.
+- **`extract`** — the same extraction as a tool, over MCP
+  (`documents.extract` on the console's `/mcp`) and HTTP
+  (`POST /api/plugins/documents/tools/extract`), plus a `status` operation
+  with extraction and cache counters.
+
+Both share one settings object, one Tika worker pool and one on-disk store.
+Entry points: [`src/lib.rs`](https://github.com/Mesh-LLM/documents-plugin/blob/main/src/lib.rs).
+
+## The request transform
+
+The host has already converted `/v1/responses` and `/v1/messages` bodies to
+the Chat shape by the time transforms run, so the plugin only has to
+understand one body format
+([`src/attachments.rs`](https://github.com/Mesh-LLM/documents-plugin/blob/main/src/attachments.rs)):
+
+1. **Find** every PDF attachment in every message — including `tool`
+   messages, which is how Claude Code's Read tool sends PDFs (a `document`
+   inside a `tool_result`). A part counts as a PDF when it carries base64
+   `file_data` whose data URL declares `application/pdf`, or plain base64
+   that is declared a PDF by a `.pdf` filename or `mime_type`, or whose bytes
+   start with `JVBERi0` (the base64 of `%PDF-`). If no PDFs are found the
+   request is returned unchanged.
+2. **Decode** the base64 (a `data:` prefix is allowed) and refuse up front if
+   it exceeds `max_pdf_mb` — before decoding something huge.
+3. **Extract**, through the cache and the Tika worker described below.
+4. **Replace** the PDF part, in place, with a text part.
+
+What replaces the PDF
+([`src/transform.rs`](https://github.com/Mesh-LLM/documents-plugin/blob/main/src/transform.rs)):
+
+- **Agent requests** (the body has a non-empty `tools` array) get a note like:
+
+  ```text
+  [Attached PDF "a.pdf", 3 pages, decoded to text.
+  Extracted text ("--- Page N ---" markers): <store>/<id>/text.md
+  Original PDF: <store>/<id>/original.pdf]
+  ```
+
+  followed by the full text when it fits `inline_max_chars`, or else a line
+  saying it is too long to include, the character count, and a
+  ~1,500-character preview, so the agent can read or grep `text.md` itself.
+- **Non-agent requests** get the full text inline when it fits; a larger one
+  is rejected with `413` telling the caller to send it from an agent or ask
+  the operator to raise `inline_max_chars`.
+
+Transform failures surface to the client as a `documents: …` error message
+from the host. A `file_id` attachment is rejected with
+`file_id_unsupported` — the mesh has no files API, and the plugin never
+fetches URLs.
+
+## The Tika worker
+
+Apache Tika runs without a JVM: Tika compiled to a native shared library with
+GraalVM native-image via
+[extractous](https://github.com/yobix-ai/extractous) (`libtika_native`, pinned
+to Tika 2.9.2). Each extraction runs in a **child process** — this same
+binary launched with `--extract-worker [--ocr <lang>] [--deadline-secs <n>]`;
+the PDF goes in on stdin and Tika's XHTML comes back on stdout
+([`src/tika.rs`](https://github.com/Mesh-LLM/documents-plugin/blob/main/src/tika.rs)).
+This gives the plugin four properties:
+
+- a deadline can kill the child (`timeout_secs`, enforced both by the parent
+  dropping the child and by the child stopping itself);
+- a crash or leak inside Tika cannot take the plugin down;
+- the child resolves `tesseract` through its own PATH (`tesseract_dir` first,
+  then the inherited PATH, then the usual Homebrew/local bins — or the
+  default `C:\Program Files\Tesseract-OCR` on Windows, so a GUI-launched node
+  with a bare PATH still finds it);
+- extractions are limited to `tika_concurrency` at a time by a semaphore.
+
+With `ocr` on, Tika OCRs pages that have no text layer with Tesseract using
+`ocr_language`. Worker exit codes map to errors: `3` means Tika could not
+parse the PDF (damaged, encrypted or not a PDF) → `422 invalid_pdf`; `124`
+means the deadline passed → `504 document_timeout`; anything else →
+`503 document_extractor_unavailable` with the worker's stderr tail. Tika's
+output is capped at 256 MiB of characters.
+
+On Windows the plugin warms PDFBox's font cache in the background at startup
+(the first text extraction otherwise scans every system font — about 70 s on
+a GitHub runner — and caches the result in `~/.pdfbox.cache`).
+
+## Text shaping and the store
+
+The worker's XHTML is split on Tika's `<div class="page">` markers into page
+texts; tags become line breaks (table cells become tabs), HTML entities are
+decoded, and runs of blank lines are collapsed
+([`src/text.rs`](https://github.com/Mesh-LLM/documents-plugin/blob/main/src/text.rs)).
+The final text carries `--- Page N ---` markers between pages.
+
+If the whole document has fewer than 10 non-space characters per page, the
+plugin returns `422 pdf_no_text` — with a hint pointing at OCR and Tesseract
+when `ocr` is on, and "(OCR is off)" when it is not.
+
+Successful extractions are cached on disk keyed by the PDF's SHA-256 (first
+24 hex characters), so re-sending the same PDF skips Tika entirely
+([`src/store.rs`](https://github.com/Mesh-LLM/documents-plugin/blob/main/src/store.rs)).
+Saves are atomic (write a temp directory, then rename; if another request
+stored the identical PDF first, that result is used). A sweep about once a
+minute enforces `ttl_hours` and `max_store_mb` — see
+[Configuration](/configuration/#where-extracted-documents-live).
+
+## Error codes
+
+Every failure the caller sees is an HTTP status plus a stable code
+([`src/error.rs`](https://github.com/Mesh-LLM/documents-plugin/blob/main/src/error.rs)):
+
+| Status | Code | When |
+| --- | --- | --- |
+| 400 | `file_id_unsupported` | a `file_id` attachment; the mesh has no files API |
+| 400 | `invalid_arguments` | `extract` given neither or both of `path` / `data_base64` |
+| 400 | `invalid_base64` | `data_base64` is not valid base64 |
+| 400 | `invalid_output` | `output` is not `auto`, `text` or `file` |
+| 400 | `invalid_path` | `extract` given a relative path or a directory |
+| 404 | `file_not_found` | `extract` `path` does not exist |
+| 413 | `document_too_large` | PDF over `max_pdf_mb`, or text over `inline_max_chars` without tools |
+| 422 | `not_a_pdf` | the bytes do not start with `%PDF-` |
+| 422 | `invalid_pdf` | Tika could not read the PDF (damaged, encrypted or unsupported) |
+| 422 | `pdf_no_text` | fewer than 10 non-space characters per page (blank or unOCRable) |
+| 500 | `document_plugin_error` | internal error |
+| 503 | `document_extractor_unavailable` | the Tika worker could not start or crashed |
+| 504 | `document_timeout` | extraction exceeded its deadline and was stopped |

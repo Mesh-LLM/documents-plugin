@@ -134,3 +134,7 @@ cargo test --release && cargo clippy --release --all-targets -- -D warnings
 Release: push a `v*` tag. The release workflow builds, tests and smoke-tests
 each platform's archive and publishes them to the GitHub release, named
 `documents-<version>-<target>` plus the stable alias `documents-<target>`.
+
+The same guidance is published as a browsable site in
+[docs-site](docs-site/): run `npm run dev` in that directory to browse it
+locally, or `npm run build` to produce the static output.
